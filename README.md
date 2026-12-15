@@ -48,6 +48,63 @@ or by creating  packer image and providing the `var.packer_image` see the [Packe
 
 There is a helper doc for tls cert generation should you need it [TLS](https://github.com/hashicorp/terraform-google-vault-enterprise-hvd/tree/main/docs/tls.md).
 
+## Cryptography and post-quantum readiness
+
+### Settings
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `vault_tls_min_version` | `null` (Vault's built-in default) | Minimum TLS version on the Vault API listener: `tls12` or `tls13` |
+| `vault_tls_cipher_suites` | `null` (Vault's built-in defaults) | TLS 1.2 cipher suites on the Vault API listener. No effect on TLS 1.3 |
+| `vault_tls_enforce_strong_keys` | `false` | Stop the startup script before Vault starts when the boot-time certificate check finds an issue, instead of logging a warning |
+
+With these variables unset, the rendered Vault configuration is unchanged.
+
+**Upgrading:** Existing instances keep running the startup script they booted with. The managed instance group's update policy is `OPPORTUNISTIC`, so new settings and the certificate check apply only to instances created after the upgrade. Replace instances (for example with a rolling replace) to apply them.
+
+### Recommended profiles
+
+- **CNSA 1.0 interim:** `vault_tls_min_version = "tls12"` and `vault_tls_cipher_suites = ["TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384", "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384"]`.
+- **Post-quantum hybrid key exchange:** `vault_tls_min_version = "tls13"` and a `vault_version` from the table below. Hybrid key exchange is only available in TLS 1.3.
+
+### Vault versions
+
+First Vault Enterprise release in each line whose TLS stack offers each hybrid group, measured on 2026-12-08 with official `linux_arm64` builds. "Inferred" means the release was not tested and the result is inferred from the Go version it was built with.
+
+| Release line | First with `X25519MLKEM768` | First with `SecP384r1MLKEM1024` |
+| --- | --- | --- |
+| 1.19.x | 1.19.4 | 1.19.22 |
+| 1.20.x | 1.20.0 (inferred) | 1.20.16 |
+| 1.21.x | 1.21.0 (inferred) | 1.21.11 |
+| 2.x | 2.0.0 | 2.0.0 |
+
+FIPS 140-3 builds offer neither group (measured on 2.2.2 FIPS 140-3).
+
+### Certificates
+
+- Use a P-384 or RSA-3072 (or larger) key for both the leaf certificate and the CA, with SHA-384 signatures.
+- At boot, the startup script checks the TLS certificate, its chain and the CA bundle. It logs each certificate's key algorithm, key size or curve and signature algorithm, and checks that the private key matches the certificate. It reports RSA keys under 3072 bits, EC curves other than P-384 or P-521, Ed25519 or Ed448 keys, and SHA-1 or MD5 signatures. Only public certificate data is logged.
+- By default, findings are logged as warnings and Vault still starts. Set `vault_tls_enforce_strong_keys = true` to stop the startup script with exit code 8 before Vault starts.
+
+### What Terraform doesn't control
+
+- The TLS stack is part of the Vault binary. Which hybrid groups are offered depends on `vault_version`, not on this module.
+- The load balancer is a TCP passthrough load balancer. TLS terminates on the Vault nodes, so the listener settings above apply end to end.
+- Clients must offer a hybrid group too. In testing, RHEL 9's default OpenSSL sent only an X25519 key share and connected with classic key exchange.
+
+### Secret handling
+
+- The module passes Secret Manager secret names to the instances, never secret values. Instance metadata holds references only.
+- The startup script streams each secret straight to a file readable only by the Vault user. Secrets are never held in shell variables.
+- TLS secrets may be stored base64-encoded or as plain PEM.
+- **Upgrade note:** `terraform plan` now rejects secret references that are not plain Secret Manager secret IDs, including the full `projects/<project>/secrets/<name>` form. Pass the secret ID only; the project is taken from the provider or `gcloud` configuration.
+
+### Debugging the startup script
+
+- The startup script logs its progress to `/var/log/vault-cloud-init.log`.
+- Shell tracing (`set -x`) is off, so commands are no longer echoed to the serial console and startup-script logs, and the startup output is less verbose than in earlier releases. Tracing would print values rendered into the script.
+- When a command fails, an error trap logs the line number and exit code. Find the failing command at that line of the rendered startup script.
+
 ## Load Balancing
 
 This module supports the deployment of Google's TCP Layer 4 load balancer to sit in front of the Vault cluster. The load balancer can be external (public IP) or internal (private IP) and is configured to use Vault's `sys/health` API endpoint to determine health status of Vault to ensure clients are always directed to a healthy instance when possible.
@@ -60,10 +117,14 @@ The variable `load_balancing_scheme` is used to dictate the type of load balance
 
 ## KMS
 
-This module supports both the Shamir and Auto Unseal (via Google Cloud KMS) seal mechanism. By default, the module will assume the Shamir method should be used. In the event Auto Unseal should be used, set the variable `vault_seal_type` to `gcp_kms` and set the following two additional variables:
+This module supports both the Shamir and Auto Unseal (via Google Cloud KMS) seal mechanism. By default, `vault_seal_type` is `gcpckms` and the module uses Auto Unseal, which needs the following two additional variables:
 
 - `gcp_kms_key_ring` - The name of the cryptographic key ring to use
 - `gcp_kms_crypto_key` - The name of the cryptographic key to use
+
+To use the Shamir method instead, set `vault_seal_type` to `shamir`.
+
+The module reads the key ring and key through data sources; it does not create them. Create the seal key with purpose `ENCRYPT_DECRYPT` and algorithm `GOOGLE_SYMMETRIC_ENCRYPTION` (AES-256 in GCM mode), and enable automatic rotation.
 
 See [KMS](https://github.com/hashicorp/terraform-google-vault-enterprise-hvd/tree/main/docs/kms.md) docs for helper material on producing the required KMS inputs.
 
@@ -129,11 +190,11 @@ Please note that there is no official Service Level Agreement (SLA) for support 
 |------|-------------|------|---------|:--------:|
 | <a name="input_project_id"></a> [project\_id](#input\_project\_id) | (required) The project ID to host the cluster in (required) | `string` | n/a | yes |
 | <a name="input_vault_fqdn"></a> [vault\_fqdn](#input\_vault\_fqdn) | Fully qualified domain name to use for joining peer nodes and optionally DNS | `string` | n/a | yes |
-| <a name="input_vault_license_sm_secret_name"></a> [vault\_license\_sm\_secret\_name](#input\_vault\_license\_sm\_secret\_name) | Name of Secret Manager secret containing Vault license. | `string` | n/a | yes |
+| <a name="input_vault_license_sm_secret_name"></a> [vault\_license\_sm\_secret\_name](#input\_vault\_license\_sm\_secret\_name) | Name of Secret Manager secret containing Vault license. Pass the secret ID (letters, digits, `_` and `-`, up to 255 characters) of a secret in the deployment project, not the secret value. | `string` | n/a | yes |
 | <a name="input_vault_snapshot_gcs_bucket_name"></a> [vault\_snapshot\_gcs\_bucket\_name](#input\_vault\_snapshot\_gcs\_bucket\_name) | Name of Google Cloud Storage bucket to hold Vault snapshots | `string` | n/a | yes |
-| <a name="input_vault_tls_ca_bundle_sm_secret_name"></a> [vault\_tls\_ca\_bundle\_sm\_secret\_name](#input\_vault\_tls\_ca\_bundle\_sm\_secret\_name) | Name of Secret Manager containing Vault TLS custom CA bundle. | `string` | n/a | yes |
-| <a name="input_vault_tls_cert_sm_secret_name"></a> [vault\_tls\_cert\_sm\_secret\_name](#input\_vault\_tls\_cert\_sm\_secret\_name) | Name of Secret Manager containing Vault TLS certificate. | `string` | n/a | yes |
-| <a name="input_vault_tls_privkey_sm_secret_name"></a> [vault\_tls\_privkey\_sm\_secret\_name](#input\_vault\_tls\_privkey\_sm\_secret\_name) | Name of Secret Manager containing Vault TLS private key. | `string` | n/a | yes |
+| <a name="input_vault_tls_ca_bundle_sm_secret_name"></a> [vault\_tls\_ca\_bundle\_sm\_secret\_name](#input\_vault\_tls\_ca\_bundle\_sm\_secret\_name) | Name of Secret Manager containing Vault TLS custom CA bundle. Pass the secret ID (letters, digits, `_` and `-`, up to 255 characters) of a secret in the deployment project, not the secret value. The secret may be stored base64-encoded or as plain PEM. | `string` | n/a | yes |
+| <a name="input_vault_tls_cert_sm_secret_name"></a> [vault\_tls\_cert\_sm\_secret\_name](#input\_vault\_tls\_cert\_sm\_secret\_name) | Name of Secret Manager containing Vault TLS certificate. Pass the secret ID (letters, digits, `_` and `-`, up to 255 characters) of a secret in the deployment project, not the secret value. The secret may be stored base64-encoded or as plain PEM. | `string` | n/a | yes |
+| <a name="input_vault_tls_privkey_sm_secret_name"></a> [vault\_tls\_privkey\_sm\_secret\_name](#input\_vault\_tls\_privkey\_sm\_secret\_name) | Name of Secret Manager containing Vault TLS private key. Pass the secret ID (letters, digits, `_` and `-`, up to 255 characters) of a secret in the deployment project, not the secret value. The secret may be stored base64-encoded or as plain PEM. | `string` | n/a | yes |
 | <a name="input_additional_package_names"></a> [additional\_package\_names](#input\_additional\_package\_names) | List of additional repository package names to install | `set(string)` | `[]` | no |
 | <a name="input_application_prefix"></a> [application\_prefix](#input\_application\_prefix) | (optional) The prefix to give to cloud entities | `string` | `"vault"` | no |
 | <a name="input_auto_join_tag"></a> [auto\_join\_tag](#input\_auto\_join\_tag) | (optional) A list of a tag which will be used by Vault to join other nodes to the cluster. If left blank, the module will use the first entry in `tags` | `list(string)` | `null` | no |
@@ -187,7 +248,7 @@ Please note that there is no official Service Level Agreement (SLA) for support 
 | <a name="input_vault_port_api"></a> [vault\_port\_api](#input\_vault\_port\_api) | TCP port for Vault API listener | `number` | `8200` | no |
 | <a name="input_vault_port_cluster"></a> [vault\_port\_cluster](#input\_vault\_port\_cluster) | TCP port for Vault cluster address | `number` | `8201` | no |
 | <a name="input_vault_raft_performance_multiplier"></a> [vault\_raft\_performance\_multiplier](#input\_vault\_raft\_performance\_multiplier) | Raft performance multiplier value. Defaults to 5, which is the default Vault value. | `number` | `5` | no |
-| <a name="input_vault_seal_type"></a> [vault\_seal\_type](#input\_vault\_seal\_type) | (optional) The seal type to use for Vault | `string` | `"gcpckms"` | no |
+| <a name="input_vault_seal_type"></a> [vault\_seal\_type](#input\_vault\_seal\_type) | (optional) The seal type to use for Vault. With `shamir`, auto-unseal is disabled: every node, including nodes the managed instance group creates or replaces, starts sealed and must be unsealed manually. | `string` | `"gcpckms"` | no |
 | <a name="input_vault_telemetry_config"></a> [vault\_telemetry\_config](#input\_vault\_telemetry\_config) | Enable telemetry for Vault | `map(string)` | `null` | no |
 | <a name="input_vault_tls_cipher_suites"></a> [vault\_tls\_cipher\_suites](#input\_vault\_tls\_cipher\_suites) | TLS 1.2 cipher suites accepted by the Vault API listener. Leave `null` to keep Vault's built-in defaults. Has no effect on TLS 1.3 connections. The CNSA 1.0 suites are `TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384` and `TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384`. | `list(string)` | `null` | no |
 | <a name="input_vault_tls_disable_client_certs"></a> [vault\_tls\_disable\_client\_certs](#input\_vault\_tls\_disable\_client\_certs) | Disable client authentication for the Vault listener. Must be enabled when tls auth method is used. | `bool` | `true` | no |
@@ -202,6 +263,7 @@ Please note that there is no official Service Level Agreement (SLA) for support 
 
 | Name | Description |
 |------|-------------|
+| <a name="output_crypto_inventory"></a> [crypto\_inventory](#output\_crypto\_inventory) | Cryptographic settings and key/certificate references used by this deployment (no secret values). |
 | <a name="output_loadbalancer_ip"></a> [loadbalancer\_ip](#output\_loadbalancer\_ip) | The external ip address of the forwarding rule. |
 | <a name="output_vault_cli_config"></a> [vault\_cli\_config](#output\_vault\_cli\_config) | Environment variables to configure the Vault CLI |
 | <a name="output_zones"></a> [zones](#output\_zones) | n/a |

@@ -37,12 +37,15 @@ variables {
   vault_tls_privkey_sm_secret_name   = "vault-key"
   vault_tls_ca_bundle_sm_secret_name = "vault-ca"
   vault_snapshot_gcs_bucket_name     = "vault-snapshots"
-  gcp_kms_key_ring                   = "vault-keyring"
-  gcp_kms_crypto_key                 = "vault-key"
 }
 
 run "tls_listener_settings_not_rendered_by_default" {
   command = plan
+
+  variables {
+    gcp_kms_key_ring   = "vault-keyring"
+    gcp_kms_crypto_key = "vault-key"
+  }
 
   assert {
     condition     = !strcontains(google_compute_instance_template.vault.metadata_startup_script, "tls_min_version") && !strcontains(google_compute_instance_template.vault.metadata_startup_script, "tls_cipher_suites")
@@ -64,6 +67,8 @@ run "tls_listener_settings_rendered_when_set" {
   command = plan
 
   variables {
+    gcp_kms_key_ring              = "vault-keyring"
+    gcp_kms_crypto_key            = "vault-key"
     vault_tls_min_version         = "tls13"
     vault_tls_cipher_suites       = ["TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384", "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384"]
     vault_tls_enforce_strong_keys = true
@@ -89,6 +94,8 @@ run "ca_bundle_checks_skipped_without_ca_bundle" {
   command = plan
 
   variables {
+    gcp_kms_key_ring                   = "vault-keyring"
+    gcp_kms_crypto_key                 = "vault-key"
     vault_tls_ca_bundle_sm_secret_name = null
   }
 
@@ -102,6 +109,8 @@ run "invalid_tls_min_version_rejected" {
   command = plan
 
   variables {
+    gcp_kms_key_ring      = "vault-keyring"
+    gcp_kms_crypto_key    = "vault-key"
     vault_tls_min_version = "tls11"
   }
 
@@ -113,6 +122,11 @@ run "invalid_tls_min_version_rejected" {
 run "startup_script_shell_safety" {
   command = plan
 
+  variables {
+    gcp_kms_key_ring   = "vault-keyring"
+    gcp_kms_crypto_key = "vault-key"
+  }
+
   assert {
     condition     = strcontains(google_compute_instance_template.vault.metadata_startup_script, "set -Eeuo pipefail\ntrap 'log \"ERROR\" \"Command failed at line $LINENO (exit $?)\"' ERR\n")
     error_message = "The startup script must use set -Eeuo pipefail followed by the line-number ERR trap."
@@ -122,4 +136,94 @@ run "startup_script_shell_safety" {
     condition     = !can(regex("set -[a-zA-Z]*x", google_compute_instance_template.vault.metadata_startup_script)) && !strcontains(google_compute_instance_template.vault.metadata_startup_script, "BASH_COMMAND")
     error_message = "The startup script must not enable shell tracing or log $BASH_COMMAND."
   }
+}
+
+run "invalid_secret_reference_rejected" {
+  command = plan
+
+  variables {
+    gcp_kms_key_ring                 = "vault-keyring"
+    gcp_kms_crypto_key               = "vault-key"
+    vault_tls_privkey_sm_secret_name = "-----BEGIN PRIVATE KEY-----"
+  }
+
+  expect_failures = [
+    var.vault_tls_privkey_sm_secret_name,
+  ]
+}
+
+run "crypto_inventory_holds_references_only" {
+  command = plan
+
+  variables {
+    gcp_kms_key_ring      = "vault-keyring"
+    gcp_kms_crypto_key    = "vault-key"
+    vault_tls_min_version = "tls13"
+  }
+
+  assert {
+    condition     = output.crypto_inventory.listener.tls_min_version == "tls13" && output.crypto_inventory.load_balancer.tls_termination == "passthrough"
+    error_message = "crypto_inventory must report the listener settings and TCP passthrough load balancing."
+  }
+
+  assert {
+    condition     = output.crypto_inventory.cloud == "gcp" && output.crypto_inventory.load_balancer.type == "passthrough_network" && output.crypto_inventory.load_balancer.scheme == "internal"
+    error_message = "crypto_inventory must report cloud gcp and an internal passthrough Network Load Balancer by default."
+  }
+
+  assert {
+    condition     = output.crypto_inventory.tls_material.cert == "vault-cert" && output.crypto_inventory.tls_material.key == "vault-key" && output.crypto_inventory.tls_material.ca_bundle == "vault-ca"
+    error_message = "crypto_inventory must report the Secret Manager secret names of the TLS material."
+  }
+
+  assert {
+    condition     = output.crypto_inventory.seal.key == "projects/vault-project/locations/us-central1/keyRings/vault-keyring/cryptoKeys/vault-key" && output.crypto_inventory.disk_encryption.key == null
+    error_message = "crypto_inventory must report the full Cloud KMS seal key resource name and no disk encryption key."
+  }
+}
+
+run "shamir_without_seal_key_inputs" {
+  command = plan
+
+  variables {
+    vault_seal_type = "shamir"
+  }
+
+  assert {
+    condition     = !strcontains(google_compute_instance_template.vault.metadata_startup_script, "seal \"gcpckms\"")
+    error_message = "The gcpckms seal stanza must not be rendered when vault_seal_type is shamir."
+  }
+
+  assert {
+    condition     = output.crypto_inventory.seal.key == null
+    error_message = "crypto_inventory must report no seal key when vault_seal_type is shamir."
+  }
+}
+
+run "crypto_inventory_without_load_balancer" {
+  command = plan
+
+  variables {
+    gcp_kms_key_ring      = "vault-keyring"
+    gcp_kms_crypto_key    = "vault-key"
+    load_balancing_scheme = "NONE"
+  }
+
+  assert {
+    condition     = output.crypto_inventory.load_balancer.scheme == "none" && output.crypto_inventory.load_balancer.type == null && output.crypto_inventory.load_balancer.tls_termination == null
+    error_message = "crypto_inventory must report no load balancer when load_balancing_scheme is NONE."
+  }
+}
+
+run "gcpckms_without_kms_inputs_fails" {
+  command = plan
+
+  variables {
+    vault_seal_type = "gcpckms"
+  }
+
+  expect_failures = [
+    var.gcp_kms_key_ring,
+    var.gcp_kms_crypto_key,
+  ]
 }

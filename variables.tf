@@ -45,23 +45,43 @@ variable "application_prefix" {
 #------------------------------------------------------------------------------
 variable "vault_license_sm_secret_name" {
   type        = string
-  description = "Name of Secret Manager secret containing Vault license."
+  description = "Name of Secret Manager secret containing Vault license. Pass the secret ID (letters, digits, `_` and `-`, up to 255 characters) of a secret in the deployment project, not the secret value."
+
+  validation {
+    condition     = can(regex("^[a-zA-Z0-9_-]{1,255}$", var.vault_license_sm_secret_name))
+    error_message = "Value must be a Secret Manager secret ID: 1 to 255 letters, digits, `_` or `-`."
+  }
 }
 
 variable "vault_tls_cert_sm_secret_name" {
   type        = string
-  description = "Name of Secret Manager containing Vault TLS certificate."
+  description = "Name of Secret Manager containing Vault TLS certificate. Pass the secret ID (letters, digits, `_` and `-`, up to 255 characters) of a secret in the deployment project, not the secret value. The secret may be stored base64-encoded or as plain PEM."
+
+  validation {
+    condition     = can(regex("^[a-zA-Z0-9_-]{1,255}$", var.vault_tls_cert_sm_secret_name))
+    error_message = "Value must be a Secret Manager secret ID: 1 to 255 letters, digits, `_` or `-`."
+  }
 }
 
 variable "vault_tls_privkey_sm_secret_name" {
   type        = string
-  description = "Name of Secret Manager containing Vault TLS private key."
+  description = "Name of Secret Manager containing Vault TLS private key. Pass the secret ID (letters, digits, `_` and `-`, up to 255 characters) of a secret in the deployment project, not the secret value. The secret may be stored base64-encoded or as plain PEM."
+
+  validation {
+    condition     = can(regex("^[a-zA-Z0-9_-]{1,255}$", var.vault_tls_privkey_sm_secret_name))
+    error_message = "Value must be a Secret Manager secret ID: 1 to 255 letters, digits, `_` or `-`."
+  }
 }
 
 variable "vault_tls_ca_bundle_sm_secret_name" {
   type        = string
-  description = "Name of Secret Manager containing Vault TLS custom CA bundle."
+  description = "Name of Secret Manager containing Vault TLS custom CA bundle. Pass the secret ID (letters, digits, `_` and `-`, up to 255 characters) of a secret in the deployment project, not the secret value. The secret may be stored base64-encoded or as plain PEM."
   nullable    = true
+
+  validation {
+    condition     = var.vault_tls_ca_bundle_sm_secret_name == null ? true : can(regex("^[a-zA-Z0-9_-]{1,255}$", var.vault_tls_ca_bundle_sm_secret_name))
+    error_message = "Value must be null or a Secret Manager secret ID: 1 to 255 letters, digits, `_` or `-`."
+  }
 }
 
 variable "gcp_kms_project" {
@@ -80,12 +100,22 @@ variable "gcp_kms_key_ring" {
   type        = string
   description = "(optional) The name of the KMS key ring if it exists"
   default     = null
+
+  validation {
+    condition     = var.vault_seal_type != "gcpckms" || var.gcp_kms_key_ring != null
+    error_message = "`gcp_kms_key_ring` must be set when `vault_seal_type` is `gcpckms`."
+  }
 }
 
 variable "gcp_kms_crypto_key" {
   type        = string
   description = "(optional) The name of the KMS crypto key"
   default     = null
+
+  validation {
+    condition     = var.vault_seal_type != "gcpckms" || var.gcp_kms_crypto_key != null
+    error_message = "`gcp_kms_crypto_key` must be set when `vault_seal_type` is `gcpckms`."
+  }
 }
 
 #------------------------------------------------------------------------------
@@ -189,7 +219,7 @@ variable "vault_tls_enforce_strong_keys" {
 
 variable "vault_seal_type" {
   type        = string
-  description = "(optional) The seal type to use for Vault"
+  description = "(optional) The seal type to use for Vault. With `shamir`, auto-unseal is disabled: every node, including nodes the managed instance group creates or replaces, starts sealed and must be unsealed manually."
   default     = "gcpckms"
 
   validation {

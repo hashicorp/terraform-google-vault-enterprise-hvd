@@ -2,7 +2,7 @@
 
 Terraform module aligned with HashiCorp Validated Designs (HVD) to deploy Vault Enterprise on Google Cloud Platform (GCP) using Compute Engine instances. This module deploys Vault Enterprise with integrated storage.
 
-![HVD Vault Architecture diagram](https://raw.githubusercontent.com/hashicorp/terraform-aws-vault-enterprise-hvd/main/docs/images/080-hvd-vault-networking-diagram.png "HVD Vault Architecture diagram")
+![HVD Vault Architecture diagram](./docs/images/080-hvd-vault-networking-diagram.png "HVD Vault Architecture diagram")
 
 ## Prerequisites
 
@@ -33,7 +33,7 @@ Upon first deployment, Vault servers will auto-join and form a fresh cluster. Th
 
 ## Examples
 
-Example deployment scenarios can be found in the `examples` directory of this repo [here](https://github.com/hashicorp/terraform-google-vault-enterprise-hvd/tree/main/examples/README.md). These examples cover multiple capabilities of the module and are meant to serve as a starting point for operators.
+Example deployment scenarios can be found in the `examples` directory of this repo [here](./examples/README.md). These examples cover multiple capabilities of the module and are meant to serve as a starting point for operators.
 
 ## Deployment Options
 
@@ -126,7 +126,7 @@ To use the Shamir method instead, set `vault_seal_type` to `shamir`.
 
 The module reads the key ring and key through data sources; it does not create them. Create the seal key with purpose `ENCRYPT_DECRYPT` and algorithm `GOOGLE_SYMMETRIC_ENCRYPTION` (AES-256 in GCM mode), and enable automatic rotation.
 
-See [KMS](https://github.com/hashicorp/terraform-google-vault-enterprise-hvd/tree/main/docs/kms.md) docs for helper material on producing the required KMS inputs.
+See [KMS](./docs/kms.md) docs for helper material on producing the required KMS inputs.
 
 ## Module support
 
